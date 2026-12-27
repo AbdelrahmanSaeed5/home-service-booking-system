@@ -98,5 +98,20 @@ const api = {
   getAdminPromos: () => api.request('/admin/promos'),
   createAdminPromo: (payload) =>
     api.request('/admin/promos', { method: 'POST', body: JSON.stringify(payload) }),
-  toggleAdminPromo: (id) => api.request(`/admin/promos/${id}/toggle`, { method: 'PATCH' })
+  toggleAdminPromo: (id) => api.request(`/admin/promos/${id}/toggle`, { method: 'PATCH' }),
+
+  // Open Job Requests & Worker Offers
+  getJobRequests: (params = {}) => {
+    const qs = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== '' && v !== undefined && v !== null && v !== false)
+    ).toString();
+    return api.request(`/requests${qs ? `?${qs}` : ''}`);
+  },
+  createJobRequest: (payload) => api.request('/requests', { method: 'POST', body: JSON.stringify(payload) }),
+  sendJobOffer: (requestId, payload) =>
+    api.request(`/requests/${requestId}/offers`, { method: 'POST', body: JSON.stringify(payload) }),
+  acceptJobOffer: (requestId, offerId) =>
+    api.request(`/requests/${requestId}/offers/${offerId}/accept`, { method: 'POST' }),
+  cancelJobRequest: (requestId) =>
+    api.request(`/requests/${requestId}/cancel`, { method: 'PATCH' })
 };

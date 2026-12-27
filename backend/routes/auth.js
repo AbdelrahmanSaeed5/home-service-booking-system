@@ -93,7 +93,7 @@ router.post('/register', authRateLimiter, async (req, res) => {
 // POST /api/auth/login
 router.post('/login', authRateLimiter, async (req, res) => {
   try {
-    const { email, password } = req.body || {};
+    const { email, password, expectedRole } = req.body || {};
     if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
@@ -106,6 +106,18 @@ router.post('/login', authRateLimiter, async (req, res) => {
     }
     if (!userRow.is_active) {
       return res.status(403).json({ error: 'This account has been deactivated.' });
+    }
+
+    if (expectedRole && ['customer', 'provider', 'admin'].includes(expectedRole) && userRow.role !== expectedRole) {
+      const portalLabel =
+        expectedRole === 'provider' ? 'Worker Login' : expectedRole === 'customer' ? 'Client Login' : 'Admin Login';
+      const actualLabel =
+        userRow.role === 'provider' ? 'Worker' : userRow.role === 'customer' ? 'Client' : 'Admin';
+      return res.status(403).json({
+        error: `This is a ${actualLabel} account. Please sign in from the ${
+          userRow.role === 'provider' ? 'Worker Login' : userRow.role === 'customer' ? 'Client Login' : 'Admin'
+        } page (not ${portalLabel}).`
+      });
     }
 
     const { password_hash, ...user } = userRow;

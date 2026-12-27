@@ -144,6 +144,39 @@ function initSchema() {
       FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE SET NULL
     );
 
+    CREATE TABLE IF NOT EXISTS job_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_id INTEGER NOT NULL,
+      category_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      address TEXT NOT NULL,
+      preferred_date TEXT NOT NULL,
+      preferred_time TEXT NOT NULL,
+      budget REAL NOT NULL CHECK (budget >= 0),
+      status TEXT NOT NULL CHECK (status IN ('open', 'assigned', 'cancelled')) DEFAULT 'open',
+      assigned_provider_id INTEGER DEFAULT NULL,
+      booking_id INTEGER DEFAULT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (customer_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE RESTRICT,
+      FOREIGN KEY (assigned_provider_id) REFERENCES users(id) ON DELETE SET NULL,
+      FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS job_offers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_id INTEGER NOT NULL,
+      provider_id INTEGER NOT NULL,
+      proposed_price REAL NOT NULL CHECK (proposed_price >= 0),
+      message TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'declined')) DEFAULT 'pending',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE (request_id, provider_id),
+      FOREIGN KEY (request_id) REFERENCES job_requests(id) ON DELETE CASCADE,
+      FOREIGN KEY (provider_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_services_category ON services(category_id);
     CREATE INDEX IF NOT EXISTS idx_services_provider ON services(provider_id);
     CREATE INDEX IF NOT EXISTS idx_bookings_customer ON bookings(customer_id);
@@ -154,6 +187,8 @@ function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_favorites_user ON favorites(user_id);
     CREATE INDEX IF NOT EXISTS idx_messages_booking ON booking_messages(booking_id);
     CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);
+    CREATE INDEX IF NOT EXISTS idx_job_requests_status ON job_requests(status, category_id);
+    CREATE INDEX IF NOT EXISTS idx_job_offers_request ON job_offers(request_id);
   `);
 
   // Backward-compatible migrations for pre-existing database files
@@ -164,6 +199,7 @@ function initSchema() {
   ensureColumn('reviews', 'provider_reply', "TEXT DEFAULT ''");
   ensureColumn('reviews', 'replied_at', 'TEXT DEFAULT NULL');
   ensureColumn('users', 'specialty', "TEXT DEFAULT ''");
+  ensureColumn('bookings', 'custom_title', "TEXT DEFAULT ''");
 
   db.exec(`UPDATE bookings SET subtotal_price = total_price WHERE subtotal_price = 0 AND total_price > 0;`);
 }

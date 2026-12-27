@@ -10,6 +10,7 @@ const reviewRoutes = require('./routes/reviews');
 const notificationRoutes = require('./routes/notifications');
 const { router: promoRoutes } = require('./routes/promos');
 const adminRoutes = require('./routes/admin');
+const requestRoutes = require('./routes/requests');
 
 function createApp() {
   const app = express();
@@ -41,6 +42,7 @@ function createApp() {
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/promos', promoRoutes);
   app.use('/api/admin', adminRoutes);
+  app.use('/api/requests', requestRoutes);
 
   // Serve Frontend static files
   const frontendDir = path.resolve(__dirname, '..', 'frontend');

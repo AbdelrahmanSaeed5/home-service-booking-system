@@ -4,9 +4,13 @@ const state = {
   services: [],
   selectedCategory: '',
   searchQuery: '',
-  customerTab: 'active', // 'active' | 'past'
-  providerTab: 'jobs',   // 'jobs' | 'services'
-  currentView: 'explore'
+  sortBy: 'rating',
+  favoritesOnly: false,
+  customerTab: 'active', // 'active' | 'requests' | 'past'
+  providerTab: 'open',   // 'open' | 'jobs' | 'services'
+  proRequestCategory: '',
+  currentView: 'explore',
+  pendingClientAction: null
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -21,21 +25,29 @@ function escapeHtml(str = '') {
     .replace(/'/g, '&#39;');
 }
 
+function getInitials(name = '') {
+  const parts = String(name).trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return 'HC';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
 function showToast(message, type = 'info') {
   const container = $('#toastContainer');
+  if (!container) return;
   const el = document.createElement('div');
   el.className = `toast ${type}`;
   el.textContent = message;
   container.appendChild(el);
-  setTimeout(() => el.remove(), 3200);
+  setTimeout(() => el.remove(), 2800);
 }
 
 function openModal(id) {
-  $(`#${id}`).classList.remove('hidden');
+  $(`#${id}`)?.classList.remove('hidden');
 }
 
 function closeModal(id) {
-  $(`#${id}`).classList.add('hidden');
+  $(`#${id}`)?.classList.add('hidden');
 }
 
 function formatStatus(status = '') {
@@ -49,11 +61,6 @@ function formatTimeLabel(hhmm = '') {
   const suffix = h >= 12 ? 'PM' : 'AM';
   const h12 = h % 12 || 12;
   return `${String(h12).padStart(2, '0')}:${mStr} ${suffix}`;
-}
-
-function renderStars(rating) {
-  const full = Math.max(0, Math.min(5, Math.round(Number(rating) || 0)));
-  return '★'.repeat(full) + '☆'.repeat(5 - full);
 }
 
 function getTodayDateStr(offsetDays = 0) {
@@ -73,32 +80,183 @@ function initTheme() {
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('homecare_theme', theme);
-  const btn = $('#btnThemeToggle');
-  if (btn) btn.textContent = theme === 'dark' ? '☀️' : '🌙';
+  $('#iconMoon')?.classList.toggle('hidden', theme === 'dark');
+  $('#iconSun')?.classList.toggle('hidden', theme !== 'dark');
 }
 
-// Auth UI (Customer Portal & Tradesperson Portal stay visible in navbar!)
+// Role-Scoped Standalone Navigation Bar
+function renderStandaloneNav() {
+  const nav = $('#navLinks');
+  if (!nav) return;
+
+  const user = state.user;
+  let items = [];
+
+  if (!user) {
+    items = [
+      { id: 'nav-explore', label: 'Services', view: 'explore', active: state.currentView === 'explore' },
+      { id: 'nav-client-login', label: 'Client Login', view: 'client-login', active: state.currentView === 'client-login' },
+      {
+        id: 'nav-worker-login',
+        label: 'Worker Login',
+        view: 'worker-login',
+        workerStyle: true,
+        active: state.currentView === 'worker-login'
+      }
+    ];
+  } else if (user.role === 'customer') {
+    items = [
+      { id: 'nav-explore', label: 'Services', view: 'explore', active: state.currentView === 'explore' },
+      {
+        id: 'nav-bookings-active',
+        label: 'My Bookings',
+        view: 'bookings',
+        cTab: 'active',
+        active: state.currentView === 'bookings' && state.customerTab !== 'requests'
+      },
+      {
+        id: 'nav-bookings-reqs',
+        label: 'My Requests',
+        view: 'bookings',
+        cTab: 'requests',
+        active: state.currentView === 'bookings' && state.customerTab === 'requests'
+      }
+    ];
+  } else if (user.role === 'provider') {
+    items = [
+      {
+        id: 'nav-pro-open',
+        label: 'Find Work',
+        view: 'provider',
+        pTab: 'open',
+        workerStyle: true,
+        active: state.currentView === 'provider' && state.providerTab === 'open'
+      },
+      {
+        id: 'nav-pro-jobs',
+        label: 'My Jobs',
+        view: 'provider',
+        pTab: 'jobs',
+        workerStyle: true,
+        active: state.currentView === 'provider' && state.providerTab === 'jobs'
+      },
+      {
+        id: 'nav-pro-services',
+        label: 'My Services',
+        view: 'provider',
+        pTab: 'services',
+        workerStyle: true,
+        active: state.currentView === 'provider' && state.providerTab === 'services'
+      },
+      {
+        id: 'nav-explore',
+        label: 'Catalog',
+        view: 'explore',
+        workerStyle: true,
+        active: state.currentView === 'explore'
+      }
+    ];
+  } else if (user.role === 'admin') {
+    items = [
+      { id: 'nav-admin', label: 'Admin Panel', view: 'admin', active: state.currentView === 'admin' },
+      { id: 'nav-explore', label: 'Services', view: 'explore', active: state.currentView === 'explore' }
+    ];
+  }
+
+  nav.innerHTML = items
+    .map(
+      (it) => `
+      <button type="button" class="nav-btn ${it.workerStyle ? 'worker-tab' : ''} ${it.active ? 'active' : ''}"
+        data-nav-view="${it.view}"
+        data-nav-ctab="${it.cTab || ''}"
+        data-nav-ptab="${it.pTab || ''}">
+        ${escapeHtml(it.label)}
+      </button>`
+    )
+    .join('');
+
+  nav.querySelectorAll('[data-nav-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.navCtab) {
+        state.customerTab = btn.dataset.navCtab;
+        $$('#customerFilterTabs .seg-tab').forEach((t) =>
+          t.classList.toggle('active', t.dataset.cfilter === state.customerTab)
+        );
+      }
+      if (btn.dataset.navPtab) {
+        state.providerTab = btn.dataset.navPtab;
+      }
+      switchView(btn.dataset.navView);
+    });
+  });
+}
+
+// Auth UI
 function updateAuthUI() {
   const user = state.user;
-  $('#navUser').classList.toggle('hidden', !user);
-  $('#notifWrapper').classList.toggle('hidden', !user);
-  $('#navAdmin').classList.toggle('hidden', !user || user.role !== 'admin');
+  $('#navUser')?.classList.toggle('hidden', !user);
+  $('#guestQuickBar')?.classList.toggle('hidden', Boolean(user));
+  $('#notifWrapper')?.classList.toggle('hidden', !user);
+
+  const roleBadge = $('#headerRoleBadge');
+  if (roleBadge) {
+    if (!user) {
+      roleBadge.classList.add('hidden');
+    } else {
+      roleBadge.classList.remove('hidden', 'client', 'worker', 'admin');
+      if (user.role === 'provider') {
+        roleBadge.textContent = 'Worker';
+        roleBadge.classList.add('worker');
+      } else if (user.role === 'admin') {
+        roleBadge.textContent = 'Admin';
+        roleBadge.classList.add('admin');
+      } else {
+        roleBadge.textContent = 'Client';
+        roleBadge.classList.add('client');
+      }
+    }
+  }
+
+  // Hide client-only catalog toolbar buttons when logged in as a Worker
+  const isWorker = user && user.role === 'provider';
+  $('#btnToolbarPostRequest')?.classList.toggle('hidden', Boolean(isWorker));
+  $('#btnFavoritesFilter')?.classList.toggle('hidden', Boolean(isWorker));
+
+  if (!user && state.favoritesOnly) {
+    state.favoritesOnly = false;
+    $('#btnFavoritesFilter')?.classList.remove('active-filter');
+  }
 
   if (user) {
-    $('#userName').textContent = user.specialty ? `${user.name} (${user.specialty})` : user.name;
-    $('#userAvatar').textContent = user.name.charAt(0).toUpperCase();
+    $('#userName').textContent = user.name;
+    const avatar = $('#userAvatar');
+    avatar.textContent = getInitials(user.name);
+    avatar.style.background = user.role === 'provider' ? 'var(--emerald)' : 'var(--primary)';
     loadNotifications();
   }
+
+  renderStandaloneNav();
 }
 
 async function switchView(viewName) {
+  // Enforce strict role separation on protected views
+  if (viewName === 'bookings' && (!state.user || state.user.role !== 'customer')) {
+    viewName = 'client-login';
+  }
+  if (viewName === 'provider' && (!state.user || state.user.role !== 'provider')) {
+    viewName = 'worker-login';
+  }
+  if (viewName === 'admin' && (!state.user || state.user.role !== 'admin')) {
+    viewName = 'explore';
+  }
+
   state.currentView = viewName;
   if (window.location.hash !== `#${viewName}`) {
     history.replaceState(null, '', `#${viewName}`);
   }
   $$('.view').forEach((v) => v.classList.remove('active'));
-  $(`#view-${viewName}`).classList.add('active');
-  $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === viewName));
+  $(`#view-${viewName}`)?.classList.add('active');
+  renderStandaloneNav();
 
   if (viewName === 'explore') await loadServices();
   if (viewName === 'bookings') await renderCustomerPortal();
@@ -117,19 +275,19 @@ async function loadNotifications() {
 
     const list = $('#notifList');
     if (!notifications.length) {
-      list.innerHTML = '<div style="padding:16px;text-align:center" class="muted">No updates yet.</div>';
+      list.innerHTML = '<div style="padding:14px;text-align:center" class="muted">No notifications</div>';
       return;
     }
 
     list.innerHTML = notifications
-      .slice(0, 12)
+      .slice(0, 10)
       .map(
         (n) => `
         <div class="notif-item ${n.is_read ? '' : 'unread'}" data-notif-id="${n.id}" data-notif-view="${escapeHtml(
           n.link_view || ''
         )}" data-notif-booking="${n.booking_id || ''}">
           <strong>${escapeHtml(n.title)}</strong>
-          <div class="muted">${escapeHtml(n.message)}</div>
+          <div class="muted" style="font-size:0.78rem">${escapeHtml(n.message)}</div>
         </div>`
       )
       .join('');
@@ -144,31 +302,43 @@ async function loadNotifications() {
       });
     });
   } catch {
-    // ignore background error
+    // ignore
   }
 }
 
-// Categories & Minimal Catalog
+// Categories & Services
 async function loadCategories() {
   const { categories } = await api.getCategories();
   state.categories = categories;
   renderCategoryTabs();
 
-  $('#serviceCategorySelect').innerHTML = categories
+  const optionsHtml = categories
     .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
     .join('');
+
+  if ($('#serviceCategorySelect')) $('#serviceCategorySelect').innerHTML = optionsHtml;
+  if ($('#requestCategorySelect')) $('#requestCategorySelect').innerHTML = optionsHtml;
 }
 
 function renderCategoryTabs() {
   const wrap = $('#categoryPills');
+  if (!wrap) return;
+  const totalCount = state.categories.reduce((sum, c) => sum + Number(c.service_count || 0), 0);
+
   wrap.innerHTML =
-    `<button class="cat-tab ${state.selectedCategory === '' ? 'active' : ''}" data-slug="">All</button>` +
+    `<button class="cat-tab ${state.selectedCategory === '' ? 'active' : ''}" data-slug="">
+      <span>All</span>
+      <span class="cat-count tabular">${totalCount}</span>
+    </button>` +
     state.categories
       .map(
         (c) =>
           `<button class="cat-tab ${state.selectedCategory === c.slug ? 'active' : ''}" data-slug="${escapeHtml(
             c.slug
-          )}">${escapeHtml(c.name)}</button>`
+          )}">
+            <span>${escapeHtml(c.name)}</span>
+            <span class="cat-count tabular">${Number(c.service_count || 0)}</span>
+          </button>`
       )
       .join('');
 
@@ -181,28 +351,52 @@ function renderCategoryTabs() {
   });
 }
 
+function requireClientLogin(pendingAction = null) {
+  state.pendingClientAction = pendingAction;
+  showToast('Please sign in with a Client account first.', 'info');
+  switchView('client-login');
+}
+
 async function loadServices() {
   const grid = $('#servicesGrid');
-  grid.innerHTML = '<div class="loading-state">Loading services...</div>';
+  grid.innerHTML = '<div class="loading-state">Loading...</div>';
 
   try {
     const { services } = await api.getServices({
       search: state.searchQuery,
-      category: state.selectedCategory
+      category: state.selectedCategory,
+      sort: state.sortBy,
+      favoritesOnly: state.favoritesOnly ? 'true' : ''
     });
     state.services = services;
-    $('#resultsSummaryText').textContent = `${services.length} available`;
 
     if (!services.length) {
-      grid.innerHTML = '<div class="empty-state">No matching services found.</div>';
+      grid.innerHTML = '<div class="empty-state">No services found.</div>';
       return;
     }
 
     grid.innerHTML = services.map((s) => renderServiceCard(s, false)).join('');
-    if (typeof uiEffects !== 'undefined') uiEffects.observeReveals(grid);
 
-    grid.querySelectorAll('[data-open-service]').forEach((btn) => {
-      btn.addEventListener('click', () => openServiceDetail(Number(btn.dataset.openService)));
+    grid.querySelectorAll('[data-open-service]').forEach((el) => {
+      el.addEventListener('click', () => openServiceDetail(Number(el.dataset.openService)));
+    });
+
+    grid.querySelectorAll('[data-fav-service]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (!state.user || state.user.role !== 'customer') {
+          requireClientLogin();
+          return;
+        }
+        try {
+          const { favorited } = await api.toggleFavorite(Number(btn.dataset.favService));
+          btn.classList.toggle('is-fav', favorited);
+          btn.textContent = favorited ? 'Saved' : 'Save';
+          if (state.favoritesOnly && !favorited) loadServices();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     });
   } catch (err) {
     grid.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
@@ -211,28 +405,48 @@ async function loadServices() {
 
 function renderServiceCard(s, isOwner = false) {
   const fallbackImg =
-    'https://images.unsplash.com/photo-1581578731548-c64695cc6952?auto=format&fit=crop&w=800&q=80';
-  const ratingStr = s.rating_count > 0 ? `★ ${s.rating_avg}` : 'New';
+    '/images/egyptian_cleaner_home.jpg';
+  const hasRating = Number(s.rating_count) > 0;
+  const ratingText = hasRating ? `<span class="rating-inline">${Number(s.rating_avg).toFixed(1)}/5</span>` : 'New';
+  const isFav = Boolean(s.is_favorited);
+  const isWorkerViewer = state.user && state.user.role === 'provider' && !isOwner;
 
   return `
     <article class="service-card">
-      <div class="service-img-wrap">
+      <div class="service-img-wrap" ${!isOwner ? `data-open-service="${s.id}"` : ''}>
         <img src="${escapeHtml(s.image_url || fallbackImg)}" alt="${escapeHtml(s.title)}" loading="lazy" />
         <span class="service-trade-tag">${escapeHtml(s.category_name)}</span>
+        ${
+          !isOwner && !isWorkerViewer
+            ? `<button type="button" class="fav-btn ${isFav ? 'is-fav' : ''}" data-fav-service="${s.id}" aria-label="Save">${
+                isFav ? 'Saved' : 'Save'
+              }</button>`
+            : ''
+        }
       </div>
       <div class="service-body">
-        <h3 class="service-title">${escapeHtml(s.title)}</h3>
-        <p class="service-sub">${escapeHtml(s.provider_name)} • ${ratingStr} • ${escapeHtml(s.location)}</p>
+        <h3 class="service-title" ${!isOwner ? `data-open-service="${s.id}"` : ''}>${escapeHtml(s.title)}</h3>
+        <div class="service-compact-meta">
+          <span>${escapeHtml(s.provider_name)}</span>
+          <span>·</span>
+          <span>${ratingText}</span>
+          <span>·</span>
+          <span class="tabular">${s.duration_minutes || 60}m</span>
+        </div>
+
         <div class="service-footer">
           <span class="price-tag">${s.price} EGP</span>
           ${
             isOwner
               ? `<div class="booking-actions">
-                  <button class="text-action" data-toggle-service="${s.id}" data-avail="${s.is_available}">
+                  <button class="btn btn-ghost btn-xs" data-toggle-service="${s.id}" data-avail="${s.is_available}">
                     ${s.is_available ? 'Pause' : 'Activate'}
                   </button>
-                  <button class="btn btn-ghost btn-sm" data-edit-service="${s.id}">Edit</button>
+                  <button class="btn btn-ghost btn-xs" data-edit-service="${s.id}">Edit</button>
+                  <button class="btn btn-danger-soft btn-xs" data-delete-service="${s.id}">Delete</button>
                 </div>`
+              : isWorkerViewer
+              ? `<span class="muted" style="font-size:0.76rem">Worker View</span>`
               : `<button class="btn btn-primary btn-sm" data-open-service="${s.id}">Book</button>`
           }
         </div>
@@ -241,13 +455,14 @@ function renderServiceCard(s, isOwner = false) {
   `;
 }
 
-// Live Time Slots Helper
-async function loadLiveSlots(serviceId, dateStr, gridEl, hiddenInput) {
-  gridEl.innerHTML = '<span class="muted">Checking schedule...</span>';
+// Live Slots
+async function loadLiveSlots(serviceId, dateStr, gridEl, hiddenInput, preferredTime = '') {
+  gridEl.innerHTML = '<span class="muted">Loading slots...</span>';
   hiddenInput.value = '';
   try {
     const { slots } = await api.getServiceAvailability(serviceId, dateStr);
-    const first = slots.find((s) => s.available);
+    const preferred = slots.find((s) => s.available && s.time === preferredTime);
+    const first = preferred || slots.find((s) => s.available);
     if (first) hiddenInput.value = first.time;
 
     gridEl.innerHTML = slots
@@ -272,131 +487,233 @@ async function loadLiveSlots(serviceId, dateStr, gridEl, hiddenInput) {
   }
 }
 
-// Clean Booking Modal
+// Booking Modal (Strictly requires Client account to book)
 async function openServiceDetail(serviceId) {
+  if (!state.user) {
+    requireClientLogin({ type: 'book', serviceId });
+    return;
+  }
+  if (state.user.role === 'provider') {
+    showToast('Workers cannot book services. Sign out and use Client Login to book.', 'info');
+    return;
+  }
+
   openModal('serviceModal');
   const container = $('#serviceModalContent');
   container.innerHTML = '<div class="loading-state">Loading...</div>';
 
   try {
-    const { service, reviews } = await api.getServiceById(serviceId);
+    const { service } = await api.getServiceById(serviceId);
     const today = getTodayDateStr(0);
     const tomorrow = getTodayDateStr(1);
-    const canBook = state.user && state.user.id !== service.provider_id;
+    const fallbackImg =
+      '/images/egyptian_cleaner_home.jpg';
 
     container.innerHTML = `
-      <span class="portal-kicker">${escapeHtml(service.category_name)} • ${service.duration_minutes} mins</span>
-      <h2>${escapeHtml(service.title)}</h2>
-      <p class="muted" style="margin:6px 0 14px">${escapeHtml(service.description)}</p>
-      <p style="font-size:0.88rem;margin-bottom:16px">
-        <strong>Specialist:</strong> ${escapeHtml(service.provider_name)} &nbsp;•&nbsp;
-        <strong>Area:</strong> ${escapeHtml(service.location)} &nbsp;•&nbsp;
-        <strong>Fixed Rate:</strong> <span class="price-tag">${service.price} EGP</span>
-      </p>
+      <div class="checkout-top">
+        <img class="checkout-thumb" src="${escapeHtml(service.image_url || fallbackImg)}" alt="${escapeHtml(
+          service.title
+        )}" />
+        <div>
+          <h3 style="font-size:1.12rem">${escapeHtml(service.title)}</h3>
+          <p class="muted">${escapeHtml(service.provider_name)} · ${service.duration_minutes}m · <strong class="tabular" style="color:var(--text)">${service.price} EGP</strong></p>
+        </div>
+      </div>
 
-      ${
-        !state.user
-          ? `<div class="panel" style="background:var(--surface-alt);margin-bottom:0">
-              <p style="margin-bottom:10px;font-weight:600">Sign in to Customer Portal to book this specialist.</p>
-              <button class="btn btn-primary btn-sm" id="btnJumpCustomerGate">Go to Customer Sign In</button>
-            </div>`
-          : canBook
-          ? `<form id="bookingForm" class="form" style="background:var(--surface-alt);padding:16px;border-radius:10px">
-              <div class="form-group">
-                <label>Date</label>
-                <input type="date" name="scheduled_date" id="bookingDateInput" required min="${today}" value="${tomorrow}" />
-              </div>
-              <div class="form-group">
-                <label>Available Time</label>
-                <input type="hidden" name="scheduled_time" id="bookingTimeInput" required />
-                <div class="slot-grid" id="bookingSlotGrid"></div>
-              </div>
-              <div class="form-group">
-                <label>Your Address</label>
-                <input type="text" name="address" required value="${escapeHtml(
-                  state.user.address || ''
-                )}" placeholder="Street, building, apartment..." />
-              </div>
-              <div class="form-group">
-                <label>Problem Notes (optional)</label>
-                <input type="text" name="notes" placeholder="Briefly describe what needs attention..." />
-              </div>
-              <button type="submit" class="btn btn-primary btn-block">Confirm Booking — ${service.price} EGP</button>
-            </form>`
-          : '<p class="muted">This is one of your own trade listings.</p>'
-      }
+      <form id="bookingForm" class="form" style="margin-top:4px">
+        <div class="form-row">
+          <div class="form-group">
+            <label>Date</label>
+            <input type="date" name="scheduled_date" id="bookingDateInput" required min="${today}" value="${tomorrow}" />
+          </div>
+          <div class="form-group">
+            <label>Address</label>
+            <input type="text" name="address" required value="${escapeHtml(
+              state.user.address || 'New Cairo'
+            )}" placeholder="Address..." />
+          </div>
+        </div>
 
-      ${
-        reviews.length
-          ? `<div style="margin-top:18px">
-              <strong style="font-size:0.88rem">Recent Reviews (${reviews.length})</strong>
-              ${reviews
-                .slice(0, 4)
-                .map(
-                  (r) => `
-                <div class="review-item">
-                  <div style="display:flex;justify-content:space-between;font-size:0.84rem">
-                    <strong>${escapeHtml(r.customer_name)}</strong>
-                    <span>${renderStars(r.rating)}</span>
-                  </div>
-                  <p class="muted" style="font-size:0.84rem">${escapeHtml(r.comment || '')}</p>
-                </div>`
-                )
-                .join('')}
-            </div>`
-          : ''
-      }
+        <div class="form-group">
+          <label>Time Slot</label>
+          <input type="hidden" name="scheduled_time" id="bookingTimeInput" required />
+          <div class="slot-grid" id="bookingSlotGrid"></div>
+        </div>
+
+        <div class="form-group">
+          <label>1-Click Discount</label>
+          <div class="promo-quick-row" id="promoQuickRow">
+            <button type="button" class="promo-pill-btn" data-promo-code="WELCOME15">WELCOME15 (-15%)</button>
+            <button type="button" class="promo-pill-btn" data-promo-code="HOMECARE50">HOMECARE50 (-50 EGP)</button>
+            <button type="button" class="promo-pill-btn" data-promo-code="VIP20">VIP20 (-20%)</button>
+          </div>
+          <span id="promoStatusMsg" style="font-size:0.76rem;margin-top:2px"></span>
+        </div>
+
+        <div class="form-group">
+          <input type="text" name="notes" placeholder="Optional note for technician..." />
+        </div>
+
+        <button type="submit" class="btn btn-primary btn-block tabular" id="btnConfirmBookingSubmit">
+          Confirm Booking — ${service.price} EGP
+        </button>
+      </form>
     `;
 
-    $('#btnJumpCustomerGate')?.addEventListener('click', () => {
-      closeModal('serviceModal');
-      switchView('bookings');
-    });
-
     const form = $('#bookingForm');
-    if (form) {
-      const dateInput = $('#bookingDateInput');
-      const timeInput = $('#bookingTimeInput');
-      const slotGrid = $('#bookingSlotGrid');
-      await loadLiveSlots(service.id, dateInput.value, slotGrid, timeInput);
+    const dateInput = $('#bookingDateInput');
+    const timeInput = $('#bookingTimeInput');
+    const slotGrid = $('#bookingSlotGrid');
+    const promoMsg = $('#promoStatusMsg');
+    const submitBtn = $('#btnConfirmBookingSubmit');
+    let activePromo = '';
 
-      dateInput.addEventListener('change', () => {
-        if (dateInput.value) loadLiveSlots(service.id, dateInput.value, slotGrid, timeInput);
-      });
-
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const fd = new FormData(form);
-        if (!fd.get('scheduled_time')) {
-          showToast('Please select an available time.', 'error');
+    $$('#promoQuickRow [data-promo-code]').forEach((pill) => {
+      pill.addEventListener('click', async () => {
+        const code = pill.dataset.promoCode;
+        if (activePromo === code) {
+          activePromo = '';
+          $$('#promoQuickRow [data-promo-code]').forEach((p) => p.classList.remove('active'));
+          promoMsg.textContent = '';
+          submitBtn.textContent = `Confirm Booking — ${service.price} EGP`;
           return;
         }
         try {
-          await api.createBooking({
-            service_id: service.id,
-            scheduled_date: fd.get('scheduled_date'),
-            scheduled_time: fd.get('scheduled_time'),
-            address: fd.get('address'),
-            notes: fd.get('notes')
-          });
-          closeModal('serviceModal');
-          showToast('Appointment booked!', 'success');
-          switchView('bookings');
+          const res = await api.validatePromo(code, service.price);
+          activePromo = res.promo.code;
+          $$('#promoQuickRow [data-promo-code]').forEach((p) => p.classList.toggle('active', p === pill));
+          promoMsg.style.color = 'var(--emerald)';
+          promoMsg.textContent = `Saved ${res.discountAmount} EGP!`;
+          submitBtn.textContent = `Confirm Booking — ${res.totalPrice} EGP`;
         } catch (err) {
-          showToast(err.message, 'error');
+          promoMsg.style.color = 'var(--danger)';
+          promoMsg.textContent = err.message;
         }
       });
-    }
+    });
+
+    await loadLiveSlots(service.id, dateInput.value, slotGrid, timeInput);
+
+    dateInput.addEventListener('change', () => {
+      if (dateInput.value) loadLiveSlots(service.id, dateInput.value, slotGrid, timeInput);
+    });
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(form);
+      if (!fd.get('scheduled_time')) {
+        showToast('Pick a time slot first.', 'error');
+        return;
+      }
+      try {
+        await api.createBooking({
+          service_id: service.id,
+          scheduled_date: fd.get('scheduled_date'),
+          scheduled_time: fd.get('scheduled_time'),
+          address: fd.get('address'),
+          notes: fd.get('notes'),
+          promo_code: activePromo
+        });
+        closeModal('serviceModal');
+        showToast('Booked!', 'success');
+        state.customerTab = 'active';
+        switchView('bookings');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
   } catch (err) {
     container.innerHTML = `<div class="empty-state">${escapeHtml(err.message)}</div>`;
   }
 }
 
-// Two-Way Booking Messages Modal
+// Fast Payment Modal
+function openPaymentModal(bookingId, title, amount) {
+  openModal('bookingDetailModal');
+  const container = $('#bookingDetailContent');
+  container.innerHTML = `
+    <h3>Pay ${amount} EGP</h3>
+    <p class="muted" style="margin:4px 0 14px">${escapeHtml(title)}</p>
+    <div style="display:flex;flex-direction:column;gap:8px">
+      <button type="button" class="btn btn-primary btn-block" data-confirm-pay="card">Debit / Credit Card</button>
+      <button type="button" class="btn btn-ghost btn-block" data-confirm-pay="wallet">Mobile Wallet</button>
+      <button type="button" class="btn btn-ghost btn-block" data-confirm-pay="cash">Cash</button>
+    </div>
+  `;
+
+  container.querySelectorAll('[data-confirm-pay]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await api.payBooking(bookingId, btn.dataset.confirmPay);
+        closeModal('bookingDetailModal');
+        showToast('Paid!', 'success');
+        renderCustomerPortal();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
+  });
+}
+
+// Reschedule Modal
+async function openRescheduleModal(booking) {
+  openModal('bookingDetailModal');
+  const container = $('#bookingDetailContent');
+  const today = getTodayDateStr(0);
+
+  container.innerHTML = `
+    <h3>Reschedule</h3>
+    <p class="muted" style="margin:4px 0 12px">${escapeHtml(booking.service_title)}</p>
+    <form id="rescheduleForm" class="form">
+      <div class="form-group">
+        <label>New Date</label>
+        <input type="date" id="reschedDate" required min="${today}" value="${escapeHtml(
+          booking.scheduled_date >= today ? booking.scheduled_date : getTodayDateStr(1)
+        )}" />
+      </div>
+      <div class="form-group">
+        <label>New Time</label>
+        <input type="hidden" id="reschedTime" required />
+        <div class="slot-grid" id="reschedSlotGrid"></div>
+      </div>
+      <button type="submit" class="btn btn-primary btn-block">Save New Time</button>
+    </form>
+  `;
+
+  const dateEl = $('#reschedDate');
+  const timeEl = $('#reschedTime');
+  const gridEl = $('#reschedSlotGrid');
+
+  await loadLiveSlots(booking.service_id, dateEl.value, gridEl, timeEl, booking.scheduled_time);
+  dateEl.addEventListener('change', () => {
+    if (dateEl.value) loadLiveSlots(booking.service_id, dateEl.value, gridEl, timeEl);
+  });
+
+  $('#rescheduleForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!timeEl.value) {
+      showToast('Pick a time slot.', 'error');
+      return;
+    }
+    try {
+      await api.rescheduleBooking(booking.id, {
+        scheduled_date: dateEl.value,
+        scheduled_time: timeEl.value
+      });
+      closeModal('bookingDetailModal');
+      showToast('Rescheduled!', 'success');
+      renderCustomerPortal();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+// Chat Modal
 async function openBookingChatModal(bookingId) {
   openModal('bookingDetailModal');
   const container = $('#bookingDetailContent');
-  container.innerHTML = '<div class="loading-state">Loading messages...</div>';
+  container.innerHTML = '<div class="loading-state">Loading...</div>';
 
   try {
     const [{ booking }, { messages }] = await Promise.all([
@@ -419,12 +736,9 @@ async function openBookingChatModal(bookingId) {
 
     container.innerHTML = `
       <h3>${escapeHtml(booking.service_title)}</h3>
-      <p class="muted" style="font-size:0.84rem">${escapeHtml(booking.scheduled_date)} at ${escapeHtml(
-        formatTimeLabel(booking.scheduled_time)
-      )} • ${escapeHtml(booking.address)}</p>
       <div class="chat-box" id="chatThread">${drawMsgs(messages)}</div>
       <form id="chatForm" style="display:flex;gap:8px">
-        <input type="text" name="message" required placeholder="Type a message..." style="flex:1;padding:9px 11px;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface);color:var(--text)" />
+        <input type="text" name="message" required placeholder="Message..." style="flex:1;padding:9px 11px;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface);color:var(--text);font-family:inherit" />
         <button type="submit" class="btn btn-primary btn-sm">Send</button>
       </form>
     `;
@@ -452,78 +766,275 @@ async function openBookingChatModal(bookingId) {
 }
 
 // ==========================================
-// PORTAL 1: CUSTOMER PORTAL
+// OPEN JOB REQUESTS: CLIENT POST & WORKER "I CAN COME"
+// ==========================================
+function openPostRequestModal() {
+  if (!state.user || state.user.role !== 'customer') {
+    requireClientLogin({ type: 'postRequest' });
+    return;
+  }
+  const form = $('#postRequestForm');
+  form.reset();
+  $('#requestDateInput').min = getTodayDateStr(0);
+  $('#requestDateInput').value = getTodayDateStr(1);
+  $('#requestAddressInput').value = state.user.address || 'Fifth Settlement, New Cairo';
+  openModal('postRequestModal');
+}
+
+function openSendOfferModal(reqItem) {
+  openModal('sendOfferModal');
+  const existingPrice = reqItem.my_offer ? reqItem.my_offer.proposed_price : reqItem.budget;
+  const existingMsg = reqItem.my_offer
+    ? reqItem.my_offer.message
+    : 'أنا متاح وأقدر آجي في الميعاد المحدد ومعايا كل العدد.';
+
+  $('#sendOfferContent').innerHTML = `
+    <h3>${escapeHtml(reqItem.title)}</h3>
+    <p class="muted" style="margin:4px 0 12px">
+      ${escapeHtml(reqItem.customer_name)} · ${escapeHtml(reqItem.address)} · ${escapeHtml(
+        reqItem.preferred_date
+      )} (${escapeHtml(formatTimeLabel(reqItem.preferred_time))})
+    </p>
+
+    <form id="sendOfferForm" class="form">
+      <div class="form-group">
+        <label>Quick Message (1-Click)</label>
+        <div class="preset-msg-list" id="offerPresets">
+          <button type="button" class="preset-chip" data-msg="أنا متاح وأقدر آجي في الميعاد المحدد ومعايا كل العدد.">أنا متاح وأقدر آجي في الميعاد</button>
+          <button type="button" class="preset-chip" data-msg="أقدر آجي النهارده وأخلص الشغل بالكامل مع ضمان.">أقدر آجي النهارده مع ضمان</button>
+          <button type="button" class="preset-chip" data-msg="I'm nearby and can come at the requested time with spare parts.">I can come on time</button>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>Your Price (EGP) — Client budget: ${reqItem.budget} EGP</label>
+        <input type="number" name="proposed_price" required min="0" step="10" value="${existingPrice}" />
+      </div>
+
+      <div class="form-group">
+        <label>Message to Client</label>
+        <textarea name="message" id="offerMsgInput" rows="2" required>${escapeHtml(existingMsg)}</textarea>
+      </div>
+
+      <button type="submit" class="btn btn-emerald btn-block">
+        ${reqItem.my_offer ? 'Update My Offer' : 'Send Offer — I Can Come'}
+      </button>
+    </form>
+  `;
+
+  $$('#offerPresets .preset-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      $('#offerMsgInput').value = chip.dataset.msg;
+    });
+  });
+
+  $('#sendOfferForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api.sendJobOffer(reqItem.id, {
+        proposed_price: Number(fd.get('proposed_price')),
+        message: fd.get('message')
+      });
+      closeModal('sendOfferModal');
+      showToast('Offer sent to client!', 'success');
+      renderProviderPortal();
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+}
+
+// ==========================================
+// CLIENT PORTAL
 // ==========================================
 async function renderCustomerPortal() {
-  const isCustomer = state.user && state.user.role === 'customer';
-  $('#customerGate').classList.toggle('hidden', isCustomer);
-  $('#customerWorkspace').classList.toggle('hidden', !isCustomer);
-  if (!isCustomer) return;
+  if (!state.user || state.user.role !== 'customer') {
+    switchView('client-login');
+    return;
+  }
 
-  $('#customerWelcomeTitle').textContent = `Hello, ${state.user.name}`;
+  $('#customerWelcomeTitle').textContent = state.user.name;
+  $$('#customerFilterTabs .seg-tab').forEach((t) =>
+    t.classList.toggle('active', t.dataset.cfilter === state.customerTab)
+  );
+  renderStandaloneNav();
+
   const list = $('#customerBookingsList');
-  list.innerHTML = '<div class="loading-state">Loading appointments...</div>';
+  list.innerHTML = '<div class="loading-state">Loading...</div>';
 
   try {
-    const { bookings } = await api.getBookings({ status: 'all' });
+    const [{ bookings }, { requests }] = await Promise.all([
+      api.getBookings({ status: 'all' }),
+      api.getJobRequests({ mine: 'true' })
+    ]);
     const activeList = bookings.filter((b) => ['pending', 'confirmed', 'in_progress'].includes(b.status));
     const pastList = bookings.filter((b) => ['completed', 'cancelled'].includes(b.status));
+    const openReqs = requests.filter((r) => r.status === 'open');
+    const pendingOffersCount = openReqs.reduce((sum, r) => sum + (r.offers?.length || 0), 0);
     const totalSpent = bookings
       .filter((b) => b.payment_status === 'paid' && b.status !== 'cancelled')
       .reduce((sum, b) => sum + Number(b.total_price), 0);
 
+    const reqTabBtn = $('#tabCustomerRequests');
+    if (reqTabBtn) {
+      reqTabBtn.textContent = pendingOffersCount
+        ? `My Requests (${pendingOffersCount} offers)`
+        : `My Requests (${openReqs.length})`;
+    }
+
     $('#customerKpis').innerHTML = `
-      <div class="kpi-card is-visible"><div class="kpi-label">Active Visits</div><div class="kpi-value" id="cKpiActive">0</div></div>
-      <div class="kpi-card is-visible"><div class="kpi-label">Completed</div><div class="kpi-value" id="cKpiDone">0</div></div>
-      <div class="kpi-card is-visible"><div class="kpi-label">Total Paid</div><div class="kpi-value" id="cKpiSpent">0 EGP</div></div>
+      <div class="kpi-card"><div class="kpi-label">Active Bookings</div><div class="kpi-value">${activeList.length}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Open Requests</div><div class="kpi-value">${openReqs.length}</div></div>
+      <div class="kpi-card"><div class="kpi-label">Completed</div><div class="kpi-value">${
+        bookings.filter((b) => b.status === 'completed').length
+      }</div></div>
+      <div class="kpi-card"><div class="kpi-label">Paid</div><div class="kpi-value">${totalSpent} EGP</div></div>
     `;
-    if (typeof uiEffects !== 'undefined') {
-      uiEffects.animateNumber($('#cKpiActive'), activeList.length);
-      uiEffects.animateNumber($('#cKpiDone'), bookings.filter((b) => b.status === 'completed').length);
-      uiEffects.animateNumber($('#cKpiSpent'), totalSpent, { suffix: ' EGP' });
+
+    if (state.customerTab === 'requests') {
+      if (!requests.length) {
+        list.innerHTML = '<div class="empty-state">No posted requests yet. Click "+ Post Request" above!</div>';
+        return;
+      }
+      list.innerHTML = requests
+        .map((r) => {
+          const offersHtml =
+            r.offers && r.offers.length
+              ? `<div class="offers-stack">
+                  ${r.offers
+                    .map(
+                      (o) => `
+                    <div class="offer-row">
+                      <div>
+                        <div>
+                          <strong>${escapeHtml(o.provider_name)}</strong>
+                          ${o.provider_specialty ? `<span class="muted"> · ${escapeHtml(o.provider_specialty)}</span>` : ''}
+                          <span class="badge badge-paid tabular" style="margin-left:6px">${o.proposed_price} EGP</span>
+                        </div>
+                        <div class="offer-msg">"${escapeHtml(o.message)}"</div>
+                      </div>
+                      ${
+                        r.status === 'open'
+                          ? `<button class="btn btn-primary btn-xs" data-accept-req="${r.id}" data-accept-offer="${o.id}">Accept &amp; Book</button>`
+                          : o.status === 'accepted'
+                          ? `<span class="badge badge-completed">Accepted</span>`
+                          : ''
+                      }
+                    </div>`
+                    )
+                    .join('')}
+                </div>`
+              : `<div class="muted" style="font-size:0.8rem">Waiting for workers to send offers...</div>`;
+
+          return `
+            <div class="request-card">
+              <div class="request-card-top">
+                <div>
+                  <div class="booking-title-row">
+                    <span class="badge badge-confirmed">${escapeHtml(r.category_name)}</span>
+                    <h4>${escapeHtml(r.title)}</h4>
+                    <span class="badge ${
+                      r.status === 'open'
+                        ? 'badge-pending'
+                        : r.status === 'assigned'
+                        ? 'badge-completed'
+                        : 'badge-cancelled'
+                    }">${escapeHtml(r.status)}</span>
+                  </div>
+                  <div class="booking-meta">
+                    <span>${escapeHtml(r.preferred_date)} · ${escapeHtml(formatTimeLabel(r.preferred_time))}</span>
+                    <span>${escapeHtml(r.address)}</span>
+                    <span>Budget: <strong class="tabular">${r.budget} EGP</strong></span>
+                  </div>
+                </div>
+                ${
+                  r.status === 'open'
+                    ? `<button class="btn btn-danger-soft btn-xs" data-cancel-req="${r.id}">Cancel</button>`
+                    : ''
+                }
+              </div>
+              ${offersHtml}
+            </div>
+          `;
+        })
+        .join('');
+
+      list.querySelectorAll('[data-accept-offer]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await api.acceptJobOffer(Number(btn.dataset.acceptReq), Number(btn.dataset.acceptOffer));
+            showToast('Worker booked!', 'success');
+            state.customerTab = 'active';
+            renderCustomerPortal();
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      });
+
+      list.querySelectorAll('[data-cancel-req]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await api.cancelJobRequest(Number(btn.dataset.cancelReq));
+            showToast('Request cancelled.', 'info');
+            renderCustomerPortal();
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      });
+      return;
     }
 
     const shown = state.customerTab === 'active' ? activeList : pastList;
     if (!shown.length) {
-      list.innerHTML = `<div class="empty-state">${
-        state.customerTab === 'active'
-          ? 'You have no upcoming visits scheduled.'
-          : 'No past appointments yet.'
-      }</div>`;
+      list.innerHTML = '<div class="empty-state">No bookings here yet.</div>';
       return;
     }
 
     list.innerHTML = shown
       .map(
         (b) => `
-      <div class="booking-card is-visible">
+      <div class="booking-card">
         <div class="booking-info">
-          <div style="display:flex;align-items:center;gap:8px">
+          <div class="booking-title-row">
             <h4>${escapeHtml(b.service_title)}</h4>
             <span class="badge badge-${b.status}">${formatStatus(b.status)}</span>
             <span class="badge badge-${b.payment_status}">${b.payment_status}</span>
           </div>
           <div class="booking-meta">
-            <span>${escapeHtml(b.scheduled_date)} at ${escapeHtml(formatTimeLabel(b.scheduled_time))}</span>
-            <span>Pro: ${escapeHtml(b.provider_name)}</span>
-            <span>${escapeHtml(b.address)}</span>
-            <strong>${b.total_price} EGP</strong>
+            <span>${escapeHtml(b.scheduled_date)} · ${escapeHtml(formatTimeLabel(b.scheduled_time))}</span>
+            <span>Worker: ${escapeHtml(b.provider_name)}</span>
+            <strong class="tabular" style="color:var(--text)">${b.total_price} EGP</strong>
           </div>
         </div>
         <div class="booking-actions">
-          <button class="text-action" data-chat-id="${b.id}">Messages${b.message_count ? ` (${b.message_count})` : ''}</button>
           ${
-            ['pending', 'confirmed'].includes(b.status)
-              ? `<button class="text-action danger" data-cancel-id="${b.id}">Cancel</button>`
+            b.payment_status === 'unpaid' && b.status !== 'cancelled'
+              ? `<button class="btn btn-primary btn-xs" data-pay-id="${b.id}" data-pay-title="${escapeHtml(
+                  b.service_title
+                )}" data-pay-amount="${b.total_price}">Pay</button>`
               : ''
           }
           ${
-            b.payment_status === 'unpaid' && b.status !== 'cancelled'
-              ? `<button class="btn btn-primary btn-sm" data-pay-id="${b.id}">Pay ${b.total_price} EGP</button>`
-              : b.status === 'completed' && !b.review_id
-              ? `<button class="btn btn-primary btn-sm" data-review-id="${b.id}" data-review-title="${escapeHtml(
+            ['pending', 'confirmed'].includes(b.status)
+              ? `<button class="btn btn-ghost btn-xs" data-reschedule-id="${b.id}">Reschedule</button>`
+              : ''
+          }
+          <button class="btn btn-ghost btn-xs" data-chat-id="${b.id}">Chat${
+            b.message_count ? ` (${b.message_count})` : ''
+          }</button>
+          ${
+            ['pending', 'confirmed'].includes(b.status)
+              ? `<button class="btn btn-danger-soft btn-xs" data-cancel-id="${b.id}">Cancel</button>`
+              : ''
+          }
+          ${
+            b.status === 'completed' && !b.review_id
+              ? `<button class="btn btn-primary btn-xs" data-review-id="${b.id}" data-review-title="${escapeHtml(
                   b.service_title
-                )}">Rate Service</button>`
+                )}">Rate</button>`
               : ''
           }
         </div>
@@ -535,21 +1046,21 @@ async function renderCustomerPortal() {
       btn.addEventListener('click', () => openBookingChatModal(Number(btn.dataset.chatId)));
     });
     list.querySelectorAll('[data-pay-id]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        try {
-          await api.payBooking(Number(btn.dataset.payId), 'card');
-          showToast('Payment completed!', 'success');
-          renderCustomerPortal();
-        } catch (err) {
-          showToast(err.message, 'error');
-        }
+      btn.addEventListener('click', () =>
+        openPaymentModal(Number(btn.dataset.payId), btn.dataset.payTitle, btn.dataset.payAmount)
+      );
+    });
+    list.querySelectorAll('[data-reschedule-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const bk = bookings.find((x) => x.id === Number(btn.dataset.rescheduleId));
+        if (bk) openRescheduleModal(bk);
       });
     });
     list.querySelectorAll('[data-cancel-id]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         try {
           await api.updateBookingStatus(Number(btn.dataset.cancelId), 'cancelled');
-          showToast('Appointment cancelled.', 'info');
+          showToast('Cancelled.', 'info');
           renderCustomerPortal();
         } catch (err) {
           showToast(err.message, 'error');
@@ -560,6 +1071,8 @@ async function renderCustomerPortal() {
       btn.addEventListener('click', () => {
         $('#reviewForm').reset();
         $('#reviewForm [name="booking_id"]').value = btn.dataset.reviewId;
+        $('#reviewRatingInput').value = '5';
+        $$('#starPicker .star-btn').forEach((s) => s.classList.toggle('active', s.dataset.star === '5'));
         $('#reviewServiceLabel').textContent = btn.dataset.reviewTitle;
         openModal('reviewModal');
       });
@@ -570,25 +1083,31 @@ async function renderCustomerPortal() {
 }
 
 // ==========================================
-// PORTAL 2: TRADESPERSON PORTAL (PLUMBER / ELECTRICIAN / TECH)
+// WORKER PORTAL
 // ==========================================
 async function renderProviderPortal() {
-  const isProvider = state.user && state.user.role === 'provider';
-  $('#providerGate').classList.toggle('hidden', isProvider);
-  $('#providerWorkspace').classList.toggle('hidden', !isProvider);
-  if (!isProvider) return;
+  if (!state.user || state.user.role !== 'provider') {
+    switchView('worker-login');
+    return;
+  }
 
-  $('#providerTradeBadge').textContent = state.user.specialty
-    ? `${state.user.specialty} Portal`
-    : 'Tradesperson Portal';
+  $('#providerTradeBadge').textContent = state.user.specialty || 'Worker';
   $('#providerWelcomeTitle').textContent = state.user.name;
+  renderStandaloneNav();
 
+  $$('.pro-switcher-inline [data-pro-email]').forEach((b) => {
+    b.classList.toggle('btn-emerald-soft', b.dataset.proEmail === state.user.email);
+    b.classList.toggle('btn-ghost', b.dataset.proEmail !== state.user.email);
+  });
+
+  $('#providerOpenWorkPane').classList.toggle('hidden', state.providerTab !== 'open');
   $('#providerJobsPane').classList.toggle('hidden', state.providerTab !== 'jobs');
   $('#providerServicesPane').classList.toggle('hidden', state.providerTab !== 'services');
 
-  const [{ bookings }, { services }] = await Promise.all([
+  const [{ bookings }, { services }, { requests: openRequests }] = await Promise.all([
     api.getBookings({ status: 'all' }),
-    api.getServices({ providerId: state.user.id, includeUnavailable: 'true' })
+    api.getServices({ providerId: state.user.id, includeUnavailable: 'true' }),
+    api.getJobRequests({ category: state.proRequestCategory })
   ]);
 
   const openJobs = bookings.filter((b) => ['pending', 'confirmed', 'in_progress'].includes(b.status));
@@ -598,60 +1117,125 @@ async function renderProviderPortal() {
     .reduce((sum, b) => sum + Number(b.total_price), 0);
 
   $('#providerKpis').innerHTML = `
-    <div class="kpi-card is-visible"><div class="kpi-label">Open Jobs</div><div class="kpi-value" id="pKpiOpen">0</div></div>
-    <div class="kpi-card is-visible"><div class="kpi-label">Completed Jobs</div><div class="kpi-value" id="pKpiDone">0</div></div>
-    <div class="kpi-card is-visible"><div class="kpi-label">Paid Earnings</div><div class="kpi-value" id="pKpiEarn">0 EGP</div></div>
+    <div class="kpi-card"><div class="kpi-label">Available Work</div><div class="kpi-value">${openRequests.length}</div></div>
+    <div class="kpi-card"><div class="kpi-label">My Open Jobs</div><div class="kpi-value">${openJobs.length}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Completed</div><div class="kpi-value">${completedJobs.length}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Earnings</div><div class="kpi-value">${earnings} EGP</div></div>
   `;
-  if (typeof uiEffects !== 'undefined') {
-    uiEffects.animateNumber($('#pKpiOpen'), openJobs.length);
-    uiEffects.animateNumber($('#pKpiDone'), completedJobs.length);
-    uiEffects.animateNumber($('#pKpiEarn'), earnings, { suffix: ' EGP' });
+
+  // Category Pills inside Find Work
+  const reqPills = $('#proRequestCatPills');
+  if (reqPills) {
+    reqPills.innerHTML =
+      `<button class="cat-tab ${state.proRequestCategory === '' ? 'active' : ''}" data-pro-cat="">All Requests</button>` +
+      state.categories
+        .map(
+          (c) =>
+            `<button class="cat-tab ${state.proRequestCategory === c.slug ? 'active' : ''}" data-pro-cat="${escapeHtml(
+              c.slug
+            )}">${escapeHtml(c.name)}</button>`
+        )
+        .join('');
+
+    reqPills.querySelectorAll('[data-pro-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.proRequestCategory = btn.dataset.proCat;
+        renderProviderPortal();
+      });
+    });
   }
 
-  // Jobs List — ONE clear primary next-step button per job
+  // Open Client Requests ("Find Work")
+  const openListEl = $('#providerOpenRequestsList');
+  if (!openRequests.length) {
+    openListEl.innerHTML = '<div class="empty-state">No open client requests in this category right now.</div>';
+  } else {
+    openListEl.innerHTML = openRequests
+      .map(
+        (r) => `
+      <div class="request-card">
+        <div class="request-card-top">
+          <div class="booking-info">
+            <div class="booking-title-row">
+              <span class="badge badge-confirmed">${escapeHtml(r.category_name)}</span>
+              <h4>${escapeHtml(r.title)}</h4>
+            </div>
+            <div class="booking-meta">
+              <span>Client: <strong>${escapeHtml(r.customer_name)}</strong></span>
+              <span>${escapeHtml(r.address)}</span>
+              <span>${escapeHtml(r.preferred_date)} · ${escapeHtml(formatTimeLabel(r.preferred_time))}</span>
+            </div>
+            ${r.description ? `<p class="request-desc" style="margin-top:6px">${escapeHtml(r.description)}</p>` : ''}
+            ${
+              r.my_offer
+                ? `<div class="offer-msg" style="margin-top:6px;color:var(--emerald);font-weight:600">
+                    Your offer (${r.my_offer.proposed_price} EGP): "${escapeHtml(r.my_offer.message)}"
+                  </div>`
+                : ''
+            }
+          </div>
+
+          <div class="booking-actions" style="align-items:center">
+            <span class="request-budget tabular">${r.budget} EGP</span>
+            <button type="button" class="btn ${
+              r.my_offer ? 'btn-emerald-soft' : 'btn-emerald'
+            } btn-sm" data-offer-req="${r.id}">
+              ${r.my_offer ? 'Offer Sent (Edit)' : 'I Can Come'}
+            </button>
+          </div>
+        </div>
+      </div>`
+      )
+      .join('');
+
+    openListEl.querySelectorAll('[data-offer-req]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const reqItem = openRequests.find((x) => x.id === Number(btn.dataset.offerReq));
+        if (reqItem) openSendOfferModal(reqItem);
+      });
+    });
+  }
+
+  // Worker's Assigned Jobs
   const jobsList = $('#providerBookingsList');
   if (!bookings.length) {
-    jobsList.innerHTML = '<div class="empty-state">No customer job requests yet.</div>';
+    jobsList.innerHTML = '<div class="empty-state">No assigned jobs yet.</div>';
   } else {
     jobsList.innerHTML = bookings
       .map((b) => {
         let primaryBtn = '';
         if (b.status === 'pending') {
-          primaryBtn = `<button class="btn btn-primary btn-sm" data-next-status="confirmed" data-job-id="${b.id}">Accept Job</button>`;
+          primaryBtn = `<button class="btn btn-emerald btn-xs" data-next-status="confirmed" data-job-id="${b.id}">Accept</button>`;
         } else if (b.status === 'confirmed') {
-          primaryBtn = `<button class="btn btn-primary btn-sm" data-next-status="in_progress" data-job-id="${b.id}">Start Work</button>`;
+          primaryBtn = `<button class="btn btn-emerald btn-xs" data-next-status="in_progress" data-job-id="${b.id}">Start</button>`;
         } else if (b.status === 'in_progress') {
-          primaryBtn = `<button class="btn btn-primary btn-sm" data-next-status="completed" data-job-id="${b.id}">Mark Completed</button>`;
+          primaryBtn = `<button class="btn btn-emerald btn-xs" data-next-status="completed" data-job-id="${b.id}">Complete</button>`;
         }
 
         return `
-        <div class="booking-card is-visible">
+        <div class="booking-card">
           <div class="booking-info">
-            <div style="display:flex;align-items:center;gap:8px">
+            <div class="booking-title-row">
               <h4>${escapeHtml(b.service_title)}</h4>
               <span class="badge badge-${b.status}">${formatStatus(b.status)}</span>
               <span class="badge badge-${b.payment_status}">${b.payment_status}</span>
             </div>
             <div class="booking-meta">
-              <span>Customer: <strong>${escapeHtml(b.customer_name)}</strong> (${escapeHtml(
-                b.customer_phone || b.customer_email
-              )})</span>
-              <span>${escapeHtml(b.scheduled_date)} at ${escapeHtml(formatTimeLabel(b.scheduled_time))}</span>
-              <span>${escapeHtml(b.address)}</span>
-              <strong>${b.total_price} EGP</strong>
+              <span>Client: ${escapeHtml(b.customer_name)}</span>
+              <span>${escapeHtml(b.scheduled_date)} · ${escapeHtml(formatTimeLabel(b.scheduled_time))}</span>
+              <strong class="tabular" style="color:var(--text)">${b.total_price} EGP</strong>
             </div>
-            ${b.notes ? `<p class="muted" style="margin-top:4px;font-size:0.83rem">Note: ${escapeHtml(b.notes)}</p>` : ''}
           </div>
           <div class="booking-actions">
-            <button class="text-action" data-pchat-id="${b.id}">Messages${
+            ${primaryBtn}
+            <button class="btn btn-ghost btn-xs" data-pchat-id="${b.id}">Chat${
               b.message_count ? ` (${b.message_count})` : ''
             }</button>
             ${
               b.status === 'pending'
-                ? `<button class="text-action danger" data-next-status="cancelled" data-job-id="${b.id}">Decline</button>`
+                ? `<button class="btn btn-danger-soft btn-xs" data-next-status="cancelled" data-job-id="${b.id}">Decline</button>`
                 : ''
             }
-            ${primaryBtn}
           </div>
         </div>`;
       })
@@ -664,7 +1248,7 @@ async function renderProviderPortal() {
       btn.addEventListener('click', async () => {
         try {
           await api.updateBookingStatus(Number(btn.dataset.jobId), btn.dataset.nextStatus);
-          showToast(`Job updated to ${formatStatus(btn.dataset.nextStatus)}.`, 'success');
+          showToast('Updated!', 'success');
           renderProviderPortal();
         } catch (err) {
           showToast(err.message, 'error');
@@ -673,19 +1257,19 @@ async function renderProviderPortal() {
     });
   }
 
-  // Provider's Own Listed Services
+  // Worker's Listed Services
   const sGrid = $('#providerServicesGrid');
   if (!services.length) {
-    sGrid.innerHTML = '<div class="empty-state">No services listed yet. Click "+ Add Service" above.</div>';
+    sGrid.innerHTML = '<div class="empty-state">No services yet.</div>';
   } else {
     sGrid.innerHTML = services.map((s) => renderServiceCard(s, true)).join('');
-    if (typeof uiEffects !== 'undefined') uiEffects.observeReveals(sGrid);
 
     sGrid.querySelectorAll('[data-toggle-service]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const next = btn.dataset.avail === '1' ? 0 : 1;
         await api.updateService(Number(btn.dataset.toggleService), { is_available: next });
-        showToast(next ? 'Service active.' : 'Service paused.', 'info');
+        showToast(next ? 'Activated' : 'Paused', 'info');
+        await loadCategories();
         renderProviderPortal();
       });
     });
@@ -702,8 +1286,22 @@ async function renderProviderPortal() {
         form.elements.price.value = svc.price;
         form.elements.duration_minutes.value = svc.duration_minutes;
         form.elements.location.value = svc.location;
+        if (form.elements.image_url) form.elements.image_url.value = svc.image_url || '';
         form.elements.description.value = svc.description;
         openModal('providerServiceModal');
+      });
+    });
+
+    sGrid.querySelectorAll('[data-delete-service]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await api.deleteService(Number(btn.dataset.deleteService));
+          showToast('Service deleted.', 'info');
+          await loadCategories();
+          renderProviderPortal();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
       });
     });
   }
@@ -715,10 +1313,10 @@ async function loadAdminDashboard() {
   const [{ stats }, { users }] = await Promise.all([api.getAdminStats(), api.getAdminUsers()]);
 
   $('#adminKpis').innerHTML = `
-    <div class="kpi-card is-visible"><div class="kpi-label">Users</div><div class="kpi-value">${stats.totalUsers}</div></div>
-    <div class="kpi-card is-visible"><div class="kpi-label">Tradespeople</div><div class="kpi-value">${stats.totalProviders}</div></div>
-    <div class="kpi-card is-visible"><div class="kpi-label">Bookings</div><div class="kpi-value">${stats.totalBookings}</div></div>
-    <div class="kpi-card is-visible"><div class="kpi-label">Paid Revenue</div><div class="kpi-value">${stats.totalRevenue} EGP</div></div>
+    <div class="kpi-card"><div class="kpi-label">Users</div><div class="kpi-value">${stats.totalUsers}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Workers</div><div class="kpi-value">${stats.totalProviders}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Bookings</div><div class="kpi-value">${stats.totalBookings}</div></div>
+    <div class="kpi-card"><div class="kpi-label">Revenue</div><div class="kpi-value">${stats.totalRevenue} EGP</div></div>
   `;
 
   $('#adminUsersTable').innerHTML = users
@@ -727,15 +1325,17 @@ async function loadAdminDashboard() {
     <tr>
       <td><strong>${escapeHtml(u.name)}</strong></td>
       <td>${escapeHtml(u.email)}</td>
-      <td>${escapeHtml(u.role)}</td>
+      <td>${u.role === 'provider' ? 'Worker' : u.role === 'customer' ? 'Client' : 'Admin'}</td>
       <td><span class="badge ${u.is_active ? 'badge-completed' : 'badge-cancelled'}">${
         u.is_active ? 'Active' : 'Disabled'
       }</span></td>
-      <td>
+      <td style="text-align:right">
         ${
           u.id !== state.user.id
-            ? `<button class="text-action" data-toggle-user="${u.id}">${u.is_active ? 'Disable' : 'Enable'}</button>`
-            : ''
+            ? `<button class="btn btn-ghost btn-xs" data-toggle-user="${u.id}">${
+                u.is_active ? 'Disable' : 'Enable'
+              }</button>`
+            : '<span class="muted">Admin</span>'
         }
       </td>
     </tr>`
@@ -745,19 +1345,35 @@ async function loadAdminDashboard() {
   $$('[data-toggle-user]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       await api.toggleAdminUser(Number(btn.dataset.toggleUser));
+      await loadCategories();
       loadAdminDashboard();
     });
   });
 }
 
-// Auth Helper
-async function signInWithCredentials(email, password, targetView) {
+// Strictly Separated Role Sign-In Helper
+async function signInWithCredentials(email, password, targetView, expectedRole = '') {
   try {
-    const { token, user } = await api.login({ email, password });
+    const payload = { email, password };
+    if (expectedRole) payload.expectedRole = expectedRole;
+
+    const { token, user } = await api.login(payload);
     api.setToken(token);
     state.user = user;
     updateAuthUI();
-    showToast(`Signed in as ${user.name}`, 'success');
+    showToast(`Signed in as ${user.role === 'provider' ? 'Worker' : user.role === 'customer' ? 'Client' : 'Admin'}: ${user.name}`, 'success');
+
+    // Resume pending Client action if they clicked Book or Post Request before logging in
+    if (user.role === 'customer' && state.pendingClientAction) {
+      const pending = state.pendingClientAction;
+      state.pendingClientAction = null;
+      await switchView('explore');
+      if (pending.type === 'book') openServiceDetail(pending.serviceId);
+      if (pending.type === 'postRequest') openPostRequestModal();
+      return;
+    }
+
+    if (targetView === null) return;
     if (targetView) await switchView(targetView);
     else if (user.role === 'provider') await switchView('provider');
     else if (user.role === 'admin') await switchView('admin');
@@ -771,16 +1387,61 @@ async function signInWithCredentials(email, password, targetView) {
 function bindEvents() {
   $('#brandHome').addEventListener('click', (e) => {
     e.preventDefault();
-    switchView('explore');
+    if (state.user?.role === 'provider') {
+      state.providerTab = 'open';
+      switchView('provider');
+    } else {
+      switchView('explore');
+    }
   });
 
-  $$('.nav-btn').forEach((btn) => {
-    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  // Top & Footer Separated Login Buttons
+  $('#btnTopClientLogin')?.addEventListener('click', () => switchView('client-login'));
+  $('#btnTopWorkerLogin')?.addEventListener('click', () => switchView('worker-login'));
+  $('#btnFooterClientLogin')?.addEventListener('click', () => {
+    if (state.user) {
+      api.setToken(null);
+      state.user = null;
+      updateAuthUI();
+    }
+    switchView('client-login');
   });
+  $('#btnFooterWorkerLogin')?.addEventListener('click', () => {
+    if (state.user) {
+      api.setToken(null);
+      state.user = null;
+      updateAuthUI();
+    }
+    switchView('worker-login');
+  });
+  $('#btnSwitchToWorkerLogin')?.addEventListener('click', () => switchView('worker-login'));
+  $('#btnSwitchToClientLogin')?.addEventListener('click', () => switchView('client-login'));
 
-  $('#cardGoCustomer').addEventListener('click', () => switchView('bookings'));
-  $('#cardGoProvider').addEventListener('click', () => switchView('provider'));
-  $('#btnCustomerBrowse').addEventListener('click', () => switchView('explore'));
+  $('#btnCustomerBrowse')?.addEventListener('click', () => switchView('explore'));
+  $('#btnToolbarPostRequest')?.addEventListener('click', openPostRequestModal);
+  $('#btnCustomerPostRequest')?.addEventListener('click', openPostRequestModal);
+
+  $('#postRequestForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    try {
+      await api.createJobRequest({
+        title: fd.get('title'),
+        category_id: Number(fd.get('category_id')),
+        budget: Number(fd.get('budget')),
+        preferred_date: fd.get('preferred_date'),
+        preferred_time: fd.get('preferred_time'),
+        address: fd.get('address'),
+        description: fd.get('description')
+      });
+      closeModal('postRequestModal');
+      showToast('Request posted for workers!', 'success');
+      state.customerTab = 'requests';
+      switchView('bookings');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
 
   // Theme
   $('#btnThemeToggle').addEventListener('click', () => {
@@ -788,74 +1449,105 @@ function bindEvents() {
     applyTheme(cur === 'dark' ? 'light' : 'dark');
   });
 
-  // Live Search (debounced — no extra search button needed!)
+  // Search
+  const searchInput = $('#searchInput');
+  const clearBtn = $('#btnClearSearch');
   let timer = null;
-  $('#searchInput').addEventListener('input', (e) => {
+
+  searchInput.addEventListener('input', (e) => {
+    clearBtn?.classList.toggle('hidden', !e.target.value.trim());
     clearTimeout(timer);
     timer = setTimeout(() => {
       state.searchQuery = e.target.value.trim();
       loadServices();
-    }, 220);
+    }, 180);
   });
 
-  // Customer Portal Logins & Tabs
-  $('#btnDemoCustomer').addEventListener('click', () =>
-    signInWithCredentials('customer@homecare.com', 'customer123', 'bookings')
-  );
+  clearBtn?.addEventListener('click', () => {
+    searchInput.value = '';
+    state.searchQuery = '';
+    clearBtn.classList.add('hidden');
+    loadServices();
+  });
+
+  // Sort & Saved Filter
+  $('#sortSelect')?.addEventListener('change', (e) => {
+    state.sortBy = e.target.value;
+    loadServices();
+  });
+
+  $('#btnFavoritesFilter')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (!state.user || state.user.role !== 'customer') {
+      requireClientLogin();
+      return;
+    }
+    state.favoritesOnly = !state.favoritesOnly;
+    btn.classList.toggle('active-filter', state.favoritesOnly);
+    loadServices();
+  });
+
+  // CLIENT LOGIN FORM & DEMO BUTTONS (strictly expectedRole: 'customer')
+  $$('[data-client-email]').forEach((btn) => {
+    btn.addEventListener('click', () =>
+      signInWithCredentials(btn.dataset.clientEmail, 'customer123', 'bookings', 'customer')
+    );
+  });
   $('#customerLoginForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    signInWithCredentials(fd.get('email'), fd.get('password'), 'bookings');
+    signInWithCredentials(fd.get('email'), fd.get('password'), 'bookings', 'customer');
   });
   $('#btnOpenCustomerRegister').addEventListener('click', () => {
     $('#registerForm').reset();
     $('#registerRoleInput').value = 'customer';
-    $('#registerModalTitle').textContent = 'Create Customer Account';
+    $('#registerModalTitle').textContent = 'Create Client Account';
+    const badge = $('#registerRoleBadge');
+    badge.textContent = 'CLIENT ACCOUNT';
+    badge.className = 'gate-badge client';
+    $('#registerSubmitBtn').className = 'btn btn-primary btn-block';
     $('#specialtyGroup').classList.add('hidden');
     openModal('registerModal');
   });
 
-  $$('#customerFilterTabs .clean-tab').forEach((tab) => {
+  $$('#customerFilterTabs .seg-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
       state.customerTab = tab.dataset.cfilter;
-      $$('#customerFilterTabs .clean-tab').forEach((t) => t.classList.toggle('active', t === tab));
       renderCustomerPortal();
     });
   });
 
-  // Tradesperson Portal Logins & Tabs
+  // WORKER LOGIN FORM & DEMO BUTTONS (strictly expectedRole: 'provider')
   $$('[data-pro-email]').forEach((btn) => {
-    btn.addEventListener('click', () =>
-      signInWithCredentials(btn.dataset.proEmail, 'provider123', 'provider')
-    );
+    btn.addEventListener('click', () => {
+      state.providerTab = 'open';
+      signInWithCredentials(btn.dataset.proEmail, 'provider123', 'provider', 'provider');
+    });
   });
   $('#providerLoginForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    signInWithCredentials(fd.get('email'), fd.get('password'), 'provider');
+    state.providerTab = 'open';
+    signInWithCredentials(fd.get('email'), fd.get('password'), 'provider', 'provider');
   });
   $('#btnOpenProRegister').addEventListener('click', () => {
     $('#registerForm').reset();
     $('#registerRoleInput').value = 'provider';
-    $('#registerModalTitle').textContent = 'Register as a Tradesperson';
+    $('#registerModalTitle').textContent = 'Register as Worker';
+    const badge = $('#registerRoleBadge');
+    badge.textContent = 'WORKER ACCOUNT';
+    badge.className = 'gate-badge worker';
+    $('#registerSubmitBtn').className = 'btn btn-emerald btn-block';
     $('#specialtyGroup').classList.remove('hidden');
     openModal('registerModal');
   });
 
-  $$('#providerSectionTabs .clean-tab').forEach((tab) => {
-    tab.addEventListener('click', () => {
-      state.providerTab = tab.dataset.ptab;
-      $$('#providerSectionTabs .clean-tab').forEach((t) => t.classList.toggle('active', t === tab));
-      renderProviderPortal();
-    });
-  });
-
-  // Admin Footer Demo
+  // Admin Demo
   $('#btnDemoAdmin').addEventListener('click', () =>
-    signInWithCredentials('admin@homecare.com', 'admin123', 'admin')
+    signInWithCredentials('admin@homecare.com', 'admin123', 'admin', 'admin')
   );
 
-  // Unified Register Submit
+  // Register Submit
   $('#registerForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -881,13 +1573,15 @@ function bindEvents() {
     }
   });
 
-  // Sign out
+  // Logout (returns to clean guest state with separated Client Login & Worker Login buttons)
   $('#btnLogout').addEventListener('click', () => {
+    const prevRole = state.user?.role;
     api.setToken(null);
     state.user = null;
+    state.pendingClientAction = null;
     updateAuthUI();
-    switchView('explore');
-    showToast('Signed out.', 'info');
+    switchView(prevRole === 'provider' ? 'worker-login' : prevRole === 'customer' ? 'client-login' : 'explore');
+    showToast('Logged out.', 'info');
   });
 
   // Profile Modal
@@ -917,7 +1611,7 @@ function bindEvents() {
       state.user = user;
       updateAuthUI();
       closeModal('profileModal');
-      showToast('Profile saved.', 'success');
+      showToast('Saved!', 'success');
       if (state.currentView === 'provider') renderProviderPortal();
       if (state.currentView === 'bookings') renderCustomerPortal();
     } catch (err) {
@@ -925,7 +1619,7 @@ function bindEvents() {
     }
   });
 
-  // Notifications Dropdown
+  // Notifications
   $('#btnNotifications').addEventListener('click', (e) => {
     e.stopPropagation();
     $('#notifDropdown').classList.toggle('hidden');
@@ -939,12 +1633,12 @@ function bindEvents() {
     if (!$('#notifWrapper')?.contains(e.target)) $('#notifDropdown')?.classList.add('hidden');
   });
 
-  // Provider Add / Edit Service
+  // Add / Edit Service
   $('#btnOpenAddService').addEventListener('click', () => {
     const form = $('#providerServiceForm');
     form.reset();
     form.elements.id.value = '';
-    $('#providerServiceModalTitle').textContent = 'Add New Service';
+    $('#providerServiceModalTitle').textContent = 'Add Service';
     openModal('providerServiceModal');
   });
 
@@ -958,24 +1652,31 @@ function bindEvents() {
       price: Number(fd.get('price')),
       duration_minutes: Number(fd.get('duration_minutes')),
       location: fd.get('location'),
+      image_url: fd.get('image_url')?.toString().trim() || '',
       description: fd.get('description')
     };
     try {
       if (id) await api.updateService(Number(id), payload);
       else await api.createService(payload);
       closeModal('providerServiceModal');
-      showToast('Service saved.', 'success');
+      showToast('Service saved!', 'success');
+      await loadCategories();
       state.providerTab = 'services';
-      $$('#providerSectionTabs .clean-tab').forEach((t) =>
-        t.classList.toggle('active', t.dataset.ptab === 'services')
-      );
       renderProviderPortal();
     } catch (err) {
       showToast(err.message, 'error');
     }
   });
 
-  // Review Submit
+  // Rating Number Buttons
+  $$('#starPicker .star-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const val = Number(btn.dataset.star);
+      $('#reviewRatingInput').value = String(val);
+      $$('#starPicker .star-btn').forEach((s) => s.classList.toggle('active', Number(s.dataset.star) === val));
+    });
+  });
+
   $('#reviewForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -986,7 +1687,7 @@ function bindEvents() {
         comment: fd.get('comment')
       });
       closeModal('reviewModal');
-      showToast('Review submitted!', 'success');
+      showToast('Rated!', 'success');
       renderCustomerPortal();
     } catch (err) {
       showToast(err.message, 'error');
@@ -1011,7 +1712,6 @@ function bindEvents() {
 async function init() {
   initTheme();
   bindEvents();
-  if (typeof uiEffects !== 'undefined') uiEffects.init();
 
   if (api.getToken()) {
     try {
@@ -1025,8 +1725,10 @@ async function init() {
   await loadCategories();
 
   const hash = window.location.hash.replace('#', '');
-  if (['explore', 'bookings', 'provider', 'admin'].includes(hash)) {
+  if (['explore', 'client-login', 'worker-login', 'bookings', 'provider', 'admin'].includes(hash)) {
     await switchView(hash);
+  } else if (state.user?.role === 'provider') {
+    await switchView('provider');
   } else {
     await loadServices();
   }

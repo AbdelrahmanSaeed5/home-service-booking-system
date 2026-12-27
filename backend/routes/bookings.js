@@ -17,7 +17,7 @@ const ALLOWED_TRANSITIONS = {
 
 const BASE_SELECT = `
   SELECT b.*,
-         s.title AS service_title,
+         CASE WHEN b.custom_title IS NOT NULL AND b.custom_title != '' THEN b.custom_title ELSE s.title END AS service_title,
          s.duration_minutes AS service_duration,
          s.location AS service_location,
          c.name AS category_name,

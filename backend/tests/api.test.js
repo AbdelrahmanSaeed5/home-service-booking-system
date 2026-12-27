@@ -99,6 +99,20 @@ describe('HomeCare v2 Full-Stack API & Security Suite', () => {
     assert.equal(cLogin.status, 200);
     assert.equal(pLogin.status, 200);
     assert.equal(aLogin.status, 200);
+
+    // Ensure separated Client vs Worker login blocks cross-role sign-in
+    const workerInClientPortal = await req('/auth/login', {
+      method: 'POST',
+      body: { email: 'provider@homecare.com', password: 'provider123', expectedRole: 'customer' }
+    });
+    assert.equal(workerInClientPortal.status, 403);
+
+    const clientInWorkerPortal = await req('/auth/login', {
+      method: 'POST',
+      body: { email: 'customer@homecare.com', password: 'customer123', expectedRole: 'provider' }
+    });
+    assert.equal(clientInWorkerPortal.status, 403);
+
     customerToken = cLogin.data.token;
     providerToken = pLogin.data.token;
     adminToken = aLogin.data.token;
@@ -292,5 +306,61 @@ describe('HomeCare v2 Full-Stack API & Security Suite', () => {
       body: { code: 'SPRING25', discount_type: 'percent', discount_value: 25, min_order: 200 }
     });
     assert.equal(promo.status, 201);
+  });
+
+  it('supports customer job requests, worker "I can come" offers, and accepting into a confirmed booking', async () => {
+    const postReq = await req('/requests', {
+      method: 'POST',
+      token: customerToken,
+      body: {
+        category_id: 1,
+        title: 'Urgent Bathroom Faucet Leak',
+        description: 'Need plumber today with spare cartridge.',
+        address: 'Villa 14, New Cairo',
+        preferred_date: futureDate(3),
+        preferred_time: '14:00',
+        budget: 400
+      }
+    });
+    assert.equal(postReq.status, 201);
+    const reqId = postReq.data.request.id;
+
+    // Worker sees open job requests when looking for work
+    const openFeed = await req('/requests', { token: providerToken });
+    assert.equal(openFeed.status, 200);
+    assert.ok(openFeed.data.requests.some((r) => r.id === reqId));
+
+    // Worker sends offer ("I can come")
+    const offerRes = await req(`/requests/${reqId}/offers`, {
+      method: 'POST',
+      token: providerToken,
+      body: {
+        proposed_price: 380,
+        message: 'أنا متاح وأقدر آجي في الميعاد المحدد ومعايا كل العدد.'
+      }
+    });
+    assert.equal(offerRes.status, 201);
+    const offerId = offerRes.data.offer.id;
+
+    // Customer views their requests + incoming offers and accepts the worker
+    const mineRes = await req('/requests?mine=true', { token: customerToken });
+    assert.equal(mineRes.status, 200);
+    const targetReq = mineRes.data.requests.find((r) => r.id === reqId);
+    assert.equal(targetReq.offers.length, 1);
+
+    const acceptRes = await req(`/requests/${reqId}/offers/${offerId}/accept`, {
+      method: 'POST',
+      token: customerToken
+    });
+    assert.equal(acceptRes.status, 200);
+    assert.ok(acceptRes.data.bookingId > 0);
+
+    // Confirm a real booking + initial chat message were created
+    const bkRes = await req(`/bookings/${acceptRes.data.bookingId}`, { token: customerToken });
+    assert.equal(bkRes.status, 200);
+    assert.equal(bkRes.data.booking.status, 'confirmed');
+    assert.equal(bkRes.data.booking.service_title, 'Urgent Bathroom Faucet Leak');
+    assert.equal(bkRes.data.booking.total_price, 380);
+    assert.equal(bkRes.data.booking.message_count, 1);
   });
 });
